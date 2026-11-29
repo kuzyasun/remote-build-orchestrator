@@ -73,6 +73,10 @@ describe('resolveSourceCwdForCapture', () => {
       contentStorageDir: storage,
     });
 
-    expect(captured.manifest.workspace.cwd).toBe('radev');
+    expect(captured.manifest.workspace).toEqual({
+      main_mount: 'project',
+      project_subdir: 'radev',
+      cwd: 'radev',
+    });
   });
 });

@@ -36,6 +36,28 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('collectArtifactFiles (§22.1)', () => {
+  it('does not fall back to the workspace or follow a link in the nested project path', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'rbo-art-project-'));
+    try {
+      await writeFile(join(workspace, 'config_tool.bin'), 'wrong-root');
+      const target = join(workspace, 'target');
+      await mkdir(join(target, 'nested'), { recursive: true });
+      await writeFile(join(target, 'nested', 'config_tool.bin'), 'linked-root');
+      await symlink(target, join(workspace, 'linked'), 'junction');
+      for (const projectSubdir of ['missing', 'linked', 'linked/nested']) {
+        const result = await collectArtifactFiles({
+          projectPath: workspace,
+          projectSubdir,
+          rules: [{ glob: '**config_tool.bin', required: true }],
+        });
+        expect(result.files).toEqual([]);
+        expect(result.summary.rules[0]).toMatchObject({ matched_count: 0, collected_count: 0 });
+      }
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it('skips symlink artifacts and continues collecting regular files', async () => {
     const workspace = await mkdtemp(join(tmpdir(), 'rbo-art-skip-'));
     try {

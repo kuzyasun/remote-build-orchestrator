@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ArtifactCollectionSummary, ArtifactRule } from '@rbo/protocol';
-import { sha256 } from '@rbo/shared';
+import { isSafeRelativePath, sha256 } from '@rbo/shared';
 import {
   ArchiveBudgetExceeded,
   type TarEntryInput,
@@ -37,6 +37,29 @@ interface WorkspaceEntry {
   path: string;
   sourcePath: string;
   isDirectory: boolean;
+}
+
+async function findArtifactProjectPath(
+  workspacePath: string,
+  subdir: string | undefined,
+): Promise<string | null> {
+  if (subdir === undefined) return workspacePath;
+  if (!isSafeRelativePath(subdir)) {
+    throw new Error(`Unsafe artifact project subdirectory: ${subdir}`);
+  }
+  let path = workspacePath;
+  try {
+    // Check each component without following a symlink installed by the job.
+    if (!(await lstat(path)).isDirectory()) return null;
+    for (const component of subdir.replace(/\\/g, '/').split('/')) {
+      path = join(path, component);
+      if (!(await lstat(path)).isDirectory()) return null;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  return path;
 }
 
 async function* walkEntries(
@@ -226,7 +249,10 @@ function summarizeCollection(
 }
 
 export async function collectArtifactFiles(input: {
+  /** Root of the materialized Git tree. */
   projectPath: string;
+  /** Submitted project directory within that tree, independent of command cwd. */
+  projectSubdir?: string;
   rules: ArtifactRule[];
   maxFiles?: number;
   maxBytes?: number;
@@ -237,8 +263,6 @@ export async function collectArtifactFiles(input: {
   const maxFiles = input.maxFiles ?? DEFAULT_MAX_ARTIFACT_FILES;
   const maxBytes = input.maxBytes ?? DEFAULT_MAX_ARTIFACT_BYTES;
   const maxSingleFileBytes = input.maxSingleFileBytes ?? DEFAULT_MAX_SINGLE_ARTIFACT_BYTES;
-  const projectPath = resolve(input.projectPath);
-  const tempDir = resolve(input.tempDir ?? join(projectPath, '.rbo-artifact-tmp'));
   // Use a raw-source budget independently of compression so small custom
   // output caps still allow directory artifacts containing compressible files.
   const maxSourceBytes = Math.max(DEFAULT_MAX_SINGLE_ARTIFACT_BYTES, maxSingleFileBytes);
@@ -246,11 +270,14 @@ export async function collectArtifactFiles(input: {
   if (input.rules.length === 0) {
     return { files: [], skipped: [], tempPaths: [], summary: { rules: [] } };
   }
+  const workspacePath = resolve(input.projectPath);
+  const projectPath = await findArtifactProjectPath(workspacePath, input.projectSubdir);
+  const tempDir = resolve(input.tempDir ?? join(projectPath ?? workspacePath, '.rbo-artifact-tmp'));
   const patterns = input.rules.map(({ glob }) => compileGlob(glob));
   const selected: WorkspaceEntry[] = [];
   let selectedCount = 0;
   let matchedAncestor: string | undefined;
-  for await (const entry of walkEntries(projectPath, tempDir)) {
+  for await (const entry of projectPath ? walkEntries(projectPath, tempDir) : []) {
     if (matchedAncestor && !entry.path.startsWith(matchedAncestor)) {
       matchedAncestor = undefined;
     }

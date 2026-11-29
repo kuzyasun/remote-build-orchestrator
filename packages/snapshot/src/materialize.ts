@@ -38,6 +38,8 @@ export interface MaterializeFullSnapshotInput {
 export interface MaterializedWorkspace {
   workspaceRoot: string;
   projectPath: string;
+  /** Submitted project directory relative to the materialized Git tree. */
+  projectSubdir?: string;
 }
 
 /**
@@ -310,7 +312,11 @@ export async function materializeFullSnapshot(
     }
   }
 
-  return { workspaceRoot: realWorkspace, projectPath };
+  return {
+    workspaceRoot: realWorkspace,
+    projectPath,
+    projectSubdir: manifest.workspace.project_subdir,
+  };
 }
 
 export interface ApplyGitOverlayInput {
@@ -461,5 +467,9 @@ export async function applyGitOverlay(input: ApplyGitOverlayInput): Promise<Mate
     }
   }
 
-  return { workspaceRoot: realWorkspace, projectPath: realProject };
+  return {
+    workspaceRoot: realWorkspace,
+    projectPath: realProject,
+    projectSubdir: manifest.workspace.project_subdir,
+  };
 }

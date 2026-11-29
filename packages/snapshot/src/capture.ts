@@ -398,22 +398,34 @@ export async function resolveSourceCwdForCapture(
   projectRoot: string,
   cwd?: string,
 ): Promise<string> {
-  const requested = cwd === undefined || cwd === '' ? '.' : normalizeWirePath(cwd);
+  const requested = normalizeSourceCwd(cwd);
   if (requested !== '.') {
-    if (!isSafeRelativePath(requested, { allowDot: true })) {
-      throw new RboError('validation', `cwd must be a safe relative path: ${cwd}`, false);
-    }
     return requested;
   }
+  return (await resolveProjectSubdir(await gitFindRoot(projectRoot), projectRoot)) ?? '.';
+}
 
-  const repoRoot = await gitFindRoot(projectRoot);
-  const realRepo = await resolveRealPath(repoRoot);
-  const realProject = await resolveRealPath(projectRoot);
-  const rel = relative(realRepo, realProject).replace(/\\/g, '/');
-  if (!rel || rel === '.') {
-    return '.';
+function normalizeSourceCwd(cwd?: string): string {
+  const requested = cwd === undefined || cwd === '' ? '.' : normalizeWirePath(cwd);
+  if (!isSafeRelativePath(requested, { allowDot: true })) {
+    throw new RboError('validation', `cwd must be a safe relative path: ${cwd}`, false);
   }
-  if (rel.startsWith('..') || isAbsolute(rel)) {
+  return requested;
+}
+
+async function resolveProjectSubdir(
+  repoRoot: string,
+  projectRoot: string,
+): Promise<string | undefined> {
+  const [realRepo, realProject] = await Promise.all([
+    resolveRealPath(repoRoot),
+    resolveRealPath(projectRoot),
+  ]);
+  const rel = relative(realRepo, realProject).replace(/\\/g, '/');
+  if (!rel) {
+    return undefined;
+  }
+  if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
     throw new RboError(
       'validation',
       `project_root is outside its git repository: ${projectRoot}`,
@@ -421,9 +433,28 @@ export async function resolveSourceCwdForCapture(
     );
   }
   if (!isSafeRelativePath(rel)) {
-    throw new RboError('validation', `derived cwd is unsafe: ${rel}`, false);
+    throw new RboError(
+      'validation',
+      `project_root is not a safe repository subdirectory: ${rel}`,
+      false,
+    );
   }
   return rel;
+}
+
+async function captureWorkspace(
+  repoRoot: string,
+  projectRoot: string,
+  mainMount: string,
+  cwd?: string,
+) {
+  const requestedCwd = normalizeSourceCwd(cwd);
+  const projectSubdir = await resolveProjectSubdir(repoRoot, projectRoot);
+  return {
+    main_mount: mainMount,
+    cwd: requestedCwd === '.' ? (projectSubdir ?? '.') : requestedCwd,
+    ...(projectSubdir ? { project_subdir: projectSubdir } : {}),
+  };
 }
 
 async function statFileIdentity(repoRoot: string, wirePath: string): Promise<FileIdentity> {
@@ -777,7 +808,7 @@ export async function captureFullSnapshot(
       mainMount,
       additionalRoots.map((root) => root.mount_path),
     );
-    const effectiveCwd = await resolveSourceCwdForCapture(input.projectRoot, input.cwd);
+    const workspace = await captureWorkspace(repoRoot, input.projectRoot, mainMount, input.cwd);
 
     const secretWarnings: Array<{ path: string; pattern: string }> = [];
     const secretBlockedViolations: SecretPolicyViolation[] = [];
@@ -920,10 +951,7 @@ export async function captureFullSnapshot(
             head_is_pushed: false,
           }
         : undefined,
-      workspace: {
-        main_mount: mainMount,
-        cwd: effectiveCwd,
-      },
+      workspace,
       source: {
         files: capturedFiles.map((f) => f.entry).sort((a, b) => a.path.localeCompare(b.path)),
         empty_directories: emptyDirectories,
@@ -1126,7 +1154,7 @@ export async function captureGitOverlaySnapshot(
     mainMount,
     additionalRoots.map((root) => root.mount_path),
   );
-  const effectiveCwd = await resolveSourceCwdForCapture(input.projectRoot, input.cwd);
+  const workspace = await captureWorkspace(repoRoot, input.projectRoot, mainMount, input.cwd);
 
   const guard = await buildCaptureGuard(repoRoot, plan.files, initialStatus, additionalRoots, []);
 
@@ -1341,10 +1369,7 @@ export async function captureGitOverlaySnapshot(
         head_is_pushed: false,
         ...(repoInfo.branch ? { fetch_refs: [`refs/heads/${repoInfo.branch}`] } : {}),
       },
-      workspace: {
-        main_mount: mainMount,
-        cwd: effectiveCwd,
-      },
+      workspace,
       overlay: {
         files: [...capturedFiles.map((f) => f.entry), ...gitlinkEntries].sort((a, b) =>
           a.path.localeCompare(b.path),

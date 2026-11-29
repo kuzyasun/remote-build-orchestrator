@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -336,6 +336,45 @@ describe('Local job execution', () => {
     ]);
     await client.close();
   }, 120_000);
+
+  it('collects full-snapshot artifacts from the nested config-tool project root', async () => {
+    const projectRoot = join(fixtureDir, 'config-tool');
+    const artifactPath = 'rbo-artifacts/config_tool.bin';
+    await mkdir(projectRoot);
+    const client = await connectClient('client-config-tool');
+    try {
+      const result = JSON.parse(
+        textOf(
+          await client.callTool({
+            name: 'job_run',
+            arguments: {
+              project_root: projectRoot,
+              snapshot_mode: 'full',
+              shell: process.platform === 'win32' ? 'powershell' : 'bash',
+              command:
+                process.platform === 'win32'
+                  ? `New-Item -ItemType Directory rbo-artifacts | Out-Null; Set-Content ${artifactPath} 'firmware'`
+                  : `mkdir -p rbo-artifacts && printf firmware > ${artifactPath}`,
+              artifacts: [
+                { glob: artifactPath, required: true },
+                { glob: 'rbo-artifacts/missing.bin', required: true },
+              ],
+              wait_seconds: 30,
+            },
+          }),
+        ),
+      );
+      expect(result).toMatchObject({
+        outcome: 'succeeded',
+        artifact_search_base: projectRoot,
+        artifacts: [{ logical_name: artifactPath }],
+        missing_required_artifacts: [{ glob: 'rbo-artifacts/missing.bin', status: 'no_match' }],
+      });
+    } finally {
+      await client.close();
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   it('does not mutate source git state after job execution', async () => {
     const before = await captureGitState(fixtureDir);

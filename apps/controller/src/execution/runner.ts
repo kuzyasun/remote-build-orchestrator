@@ -435,6 +435,7 @@ export async function runLocalJob(ctx: LocalRunnerContext, jobId: string): Promi
     transitionJobState(ctx.db, jobId, 'collecting_artifacts');
     const collection = await collectArtifactFiles({
       projectPath: materialized.projectPath,
+      projectSubdir: materialized.projectSubdir,
       rules: request.artifacts ?? [],
       tempDir: join(artifactsDir, '.collect-tmp'),
     });

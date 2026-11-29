@@ -291,11 +291,16 @@ describe('Remote Execution End-to-End', () => {
     await fixture.cleanup();
   }, 120_000);
 
-  it('executes a git_overlay remote prepare path on an authenticated agent', async () => {
+  it('collects git_overlay artifacts relative to the nested config-tool project root', async () => {
     const fixture = await createGitFixtureRepo({
-      committed: [{ path: 'marker.txt', content: 'clean-base' }],
-      unstaged: [{ path: 'marker.txt', content: 'overlay-applied' }],
+      committed: [
+        { path: 'config-tool/driver/marker.txt', content: 'clean-base' },
+        { path: 'rbo-artifacts/config_tool.bin', content: 'repo-root-decoy' },
+      ],
+      unstaged: [{ path: 'config-tool/driver/marker.txt', content: 'overlay-applied' }],
     });
+    const projectRoot = join(fixture.root, 'config-tool');
+    const artifactPath = 'rbo-artifacts/config_tool.bin';
     await execFileAsync('git', ['remote', 'add', 'origin', overlayRemoteUrl], {
       cwd: fixture.root,
       windowsHide: true,
@@ -303,8 +308,8 @@ describe('Remote Execution End-to-End', () => {
 
     const verifyScript =
       process.platform === 'win32'
-        ? "if ((Get-Content marker.txt -Raw) -notmatch 'overlay-applied') { exit 1 }"
-        : 'grep -q overlay-applied marker.txt';
+        ? `$ErrorActionPreference = 'Stop'; if ((Get-Content marker.txt -Raw) -notmatch 'overlay-applied') { exit 1 }; New-Item -ItemType Directory ../rbo-artifacts | Out-Null; Copy-Item marker.txt ../${artifactPath}`
+        : `grep -q overlay-applied marker.txt && mkdir -p ../rbo-artifacts && cp marker.txt ../${artifactPath}`;
 
     const agentStateDir = join(tempDir, 'agent-state-overlay');
     const conn1 = new AgentConnection({
@@ -352,11 +357,12 @@ describe('Remote Execution End-to-End', () => {
 
     const submitRes = await handleToolCall(ctx, 'job_submit', {
       client_request_id: 'req_overlay_remote_1',
-      source: { project_root: fixture.root, cwd: '.' },
+      source: { project_root: projectRoot, cwd: 'config-tool/driver' },
       execution: {
         shell: process.platform === 'win32' ? 'powershell' : 'bash',
         script: verifyScript,
       },
+      artifacts: [{ glob: artifactPath, required: true }],
       queue_policy: 'wait',
     });
 
@@ -382,6 +388,18 @@ describe('Remote Execution End-to-End', () => {
     const jobData = waitRes.job as Record<string, unknown>;
     expect(jobData.state).toBe('completed');
     expect(jobData.outcome).toBe('succeeded');
+
+    const artifacts = await handleToolCall(ctx, 'job_artifacts', { job_id: jobId });
+    expect(artifacts).toMatchObject({
+      artifact_search_base: projectRoot,
+      artifacts: [
+        {
+          logical_name: artifactPath,
+          sha256: createHash('sha256').update('overlay-applied').digest('hex'),
+        },
+      ],
+      artifact_rule_results: [{ glob: artifactPath, status: 'stored', stored_count: 1 }],
+    });
 
     conn2.close();
     await fixture.cleanup();

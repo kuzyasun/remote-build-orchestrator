@@ -47,6 +47,8 @@ export type SnapshotFileEntry = z.infer<typeof SnapshotFileEntrySchema>;
 
 export const SnapshotWorkspaceSchema = z.object({
   main_mount: SafeRelativePathSchema,
+  /** Directory of the submitted project under the Git mount, omitted at the repo root. */
+  project_subdir: SafeRelativePathSchema.optional(),
   cwd: z
     .string()
     .min(1)

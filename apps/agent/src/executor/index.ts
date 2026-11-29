@@ -162,6 +162,7 @@ interface AttemptRuntime {
   /** True while handleRunJob owns the attempt (including pre-spawn). */
   runInProgress: boolean;
   materializedProjectPath: string | null;
+  materializedProjectSubdir?: string;
   overlayRepoUrl: string | null;
   activeProcessKill?: (graceSeconds?: number) => Promise<void>;
   cancelSignal: { cancelled: boolean };
@@ -1166,6 +1167,7 @@ export class AgentJobExecutor {
           workspaceRoot: join(attemptDir, 'workspace'),
         });
         attempt.materializedProjectPath = materialized.projectPath;
+        attempt.materializedProjectSubdir = materialized.projectSubdir;
       }
       signal.throwIfAborted();
       attempt.prepareReady = true;
@@ -1311,7 +1313,6 @@ export class AgentJobExecutor {
       signal,
     );
     attempt.overlayRepoUrl = prepare.repo.url;
-    attempt.materializedProjectPath = projectPath;
     signal.throwIfAborted();
 
     const gitSourceRequirements = await detectGitSourceRequirements(projectPath, (repoRoot) =>
@@ -1353,12 +1354,14 @@ export class AgentJobExecutor {
     signal.throwIfAborted();
     await rename(overlayPartPath, overlayPath);
 
-    await applyGitOverlay({
+    const materialized = await applyGitOverlay({
       manifest: prepare.manifest,
       archivePath: overlayPath,
       workspaceRoot: attemptDir,
       projectPath,
     });
+    attempt.materializedProjectPath = materialized.projectPath;
+    attempt.materializedProjectSubdir = materialized.projectSubdir;
   }
 
   public handleBundleDownload(bundle: BundleDownloadPayload): void {
@@ -1974,6 +1977,7 @@ export class AgentJobExecutor {
 
       const collection = await collectArtifactFiles({
         projectPath,
+        projectSubdir: attempt.materializedProjectSubdir,
         rules: request.artifacts ?? [],
         tempDir: join(artifactsDir, '.collect-tmp'),
       }).catch((error) => {
